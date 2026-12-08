@@ -25,6 +25,8 @@ class NotificationRead(BaseModel):
     source_event_id: uuid.UUID | None
     is_read: bool = False
     read_at: datetime | None = None
+    patient_is_read: bool | None = None
+    patient_read_at: datetime | None = None
     created_at: datetime
 
 
@@ -42,4 +44,12 @@ class EventDetails(BaseModel):
 
 
 class NotificationDetail(NotificationRead):
-    event_details: EventDetails | None = None    
+    event_details: EventDetails | None = None
+
+
+class UnreadCountResponse(BaseModel):
+    unread_count: int
+
+
+class MarkAllReadResponse(BaseModel):
+    updated_count: int

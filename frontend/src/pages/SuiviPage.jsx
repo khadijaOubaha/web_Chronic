@@ -12,42 +12,110 @@ import {
   Moon,
   TrendingUp,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import Badge from "../components/ui/Badge";
 import Button from "../components/ui/Button";
 import PageHeader from "../components/ui/PageHeader";
 import { EmptyState, ErrorState, LoadingState } from "../components/ui/StateViews";
+import { useAuth } from "../auth/AuthContext";
+import { mesuresApi } from "../api/mesuresApi";
+import { patientsApi } from "../api/patientsApi";
 import { treatmentsApi } from "../api/treatmentsApi";
 import { useAsync } from "../hooks/useAsync";
 import { formatDate } from "../utils/formatters";
 
+function getMomentsForFrequency(frequency) {
+  const f = (frequency || "").toLowerCase().trim();
+  const moments = new Set();
+
+  if (f.includes("matin")) moments.add("morning");
+  if (f.includes("midi") || f.includes("repas")) moments.add("noon");
+  if (f.includes("soir") || f.includes("coucher")) moments.add("evening");
+
+  // Gérer les fréquences numériques : "3", "3 fois par jour", "2", "2x/j", etc.
+  const countMatch = f.match(/\b([1-9])\b/);
+  if (moments.size === 0 && countMatch) {
+    const count = parseInt(countMatch[1], 10);
+    if (count >= 3) {
+      moments.add("morning");
+      moments.add("noon");
+      moments.add("evening");
+    } else if (count === 2) {
+      moments.add("morning");
+      moments.add("evening");
+    } else {
+      moments.add("morning");
+    }
+  }
+
+  // Fallback : tout traitement actif non reconnu apparaît au moins le matin
+  if (moments.size === 0) {
+    moments.add("morning");
+  }
+
+  return moments;
+}
+
 export default function SuiviPage() {
+  const { user } = useAuth();
+  const todayStr = new Date().toISOString().split("T")[0];
+  const storageKey = `cc_taken_${user?.id || "anon"}_${todayStr}`;
+
   const { data, loading, error, reload } = useAsync(() => treatmentsApi.mine());
-  const [takenMap, setTakenMap] = useState({});
+  const [latestMeasure, setLatestMeasure] = useState(null);
+  const [takenMap, setTakenMap] = useState(() => {
+    try {
+      const saved = localStorage.getItem(storageKey);
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  useEffect(() => {
+    patientsApi
+      .me()
+      .then((p) => (p?.id ? mesuresApi.getToday(p.id) : null))
+      .then((res) => {
+        const list = res?.mesures || res?.items || (Array.isArray(res) ? res : []);
+        if (list.length > 0) setLatestMeasure(list[0]);
+      })
+      .catch(() => {});
+  }, []);
 
   const treatments = data ?? [];
   const activeTreatments = treatments.filter((t) => t.status === "ACTIVE");
 
   const toggleTaken = (key) => {
-    setTakenMap((prev) => ({ ...prev, [key]: !prev[key] }));
+    setTakenMap((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(next));
+      } catch {
+        // Ignorer si localStorage est indisponible
+      }
+      return next;
+    });
   };
 
   // Répartition par moment de la journée basée sur la fréquence
-  const morningTreatments = activeTreatments.filter((t) => {
-    const f = (t.frequency || "").toLowerCase();
-    return f.includes("matin") || f.includes("2 fois") || f.includes("3 fois") || f.includes("jour");
-  });
+  const scheduleByTreatment = activeTreatments.map((t) => ({
+    treatment: t,
+    moments: getMomentsForFrequency(t.frequency),
+  }));
 
-  const noonTreatments = activeTreatments.filter((t) => {
-    const f = (t.frequency || "").toLowerCase();
-    return f.includes("midi") || f.includes("3 fois") || f.includes("repas");
-  });
+  const morningTreatments = scheduleByTreatment
+    .filter((item) => item.moments.has("morning"))
+    .map((item) => item.treatment);
 
-  const eveningTreatments = activeTreatments.filter((t) => {
-    const f = (t.frequency || "").toLowerCase();
-    return f.includes("soir") || f.includes("2 fois") || f.includes("3 fois") || f.includes("coucher");
-  });
+  const noonTreatments = scheduleByTreatment
+    .filter((item) => item.moments.has("noon"))
+    .map((item) => item.treatment);
+
+  const eveningTreatments = scheduleByTreatment
+    .filter((item) => item.moments.has("evening"))
+    .map((item) => item.treatment);
 
   // Calcul du score d'observance du jour
   const totalSlots = morningTreatments.length + noonTreatments.length + eveningTreatments.length;
@@ -108,9 +176,15 @@ export default function SuiviPage() {
                 </span>
                 <Heart className="h-5 w-5 text-rose-500" />
               </div>
-              <p className="mt-2 text-2xl font-bold text-slate-800">125 / 80</p>
+              <p className="mt-2 text-2xl font-bold text-slate-800">
+                {latestMeasure
+                  ? `${latestMeasure.value ?? latestMeasure.valeur ?? "—"} ${latestMeasure.unit ?? latestMeasure.unite ?? ""}`.trim()
+                  : "—"}
+              </p>
               <span className="mt-1 inline-block text-xs text-slate-500">
-                Tension artérielle normale (mmHg)
+                {latestMeasure
+                  ? latestMeasure.type_label || latestMeasure.type || "Mesure enregistrée aujourd'hui"
+                  : "Aucune mesure saisie aujourd'hui"}
               </span>
             </div>
 

@@ -27,6 +27,7 @@ from app.schemas.mesure import MesureCreate, MesureRead
 from app.schemas.patient import PatientSummary
 from app.schemas.type_mesure import TypeMesureRead
 from app.services.anomaly_service import detect_anomalies
+from app.services.doctor_service import get_active_doctor_ids
 from app.events.measurement_abnormal import build_measurement_abnormal_event
 from app.services.reminders_client import RemindersClient
 from app.services.measure_rules import (
@@ -333,10 +334,35 @@ def create_mesure(
         ),
     )
 
-    # h) L'événement sera envoyé à Reminders après validation
-    # de son endpoint et de son authentification interservices.
-    if anomalies:
-        pass
+    # h) Envoyer l'événement à Reminders si la mesure présente une anomalie.
+    if anomalies and access_token:
+        doctor_ids = []
+        try:
+            doctor_ids = get_active_doctor_ids(db)
+        except Exception:
+            logger.debug(
+                "Impossible de déterminer les médecins actifs pour l'alerte mesure."
+            )
+
+        event = build_measurement_abnormal_event(
+            patient_id=patient.id,
+            doctor_id=doctor_ids[0] if doctor_ids else None,
+            doctor_ids=doctor_ids or None,
+            patient_full_name=f"{patient.first_name} {patient.last_name}".strip(),
+            disease_type=patient.disease_type,
+            measurement_id=mesure.id,
+            measurement_type=measurement_code,
+            value=float(mesure.valeur),
+            secondary_value=(
+                float(mesure.valeur_secondaire)
+                if mesure.valeur_secondaire is not None
+                else None
+            ),
+            unit=type_mesure.unite,
+            measured_at=mesure.date_mesure,
+            anomalies=anomalies,
+        )
+        RemindersClient().send_abnormal_measurement(event, access_token)
 
     return to_mesure_read(mesure, type_mesure, tz)
 

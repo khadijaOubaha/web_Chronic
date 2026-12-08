@@ -60,7 +60,13 @@ export default function EditTreatmentPage() {
   if (loadError) return <ErrorState error={loadError} onRetry={() => window.location.reload()} />;
 
   const handleChange = (field, value) => {
-    setFormData((prev) => ({ ...prev, [field]: value }));
+    setFormData((prev) => {
+      const next = { ...prev, [field]: value };
+      if (field === "start_date" && prev.end_date && value > prev.end_date) {
+        next.end_date = "";
+      }
+      return next;
+    });
     setErrors((prev) => ({ ...prev, [field]: "" }));
   };
 
@@ -189,6 +195,7 @@ export default function EditTreatmentPage() {
                 label="Date de fin (optionnel)"
                 icon={Calendar}
                 type="date"
+                min={formData.start_date || undefined}
                 value={formData.end_date}
                 onChange={(e) => handleChange("end_date", e.target.value)}
                 error={errors.end_date}

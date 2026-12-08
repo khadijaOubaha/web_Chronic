@@ -14,6 +14,7 @@ def build_measurement_abnormal_event(
     measured_at: datetime,
     anomalies: list[dict],
     secondary_value: float | None = None,
+    doctor_ids: list | None = None,
 ) -> dict:
     """
     Construit un événement measurement.abnormal
@@ -26,7 +27,9 @@ def build_measurement_abnormal_event(
         "event_id": str(uuid4()),
         "occurred_at": datetime.now(timezone.utc).isoformat(),
         "patient_id": str(patient_id),
-        "doctor_id": str(doctor_id) if doctor_id is not None else None,        "data": {
+        "doctor_id": str(doctor_id) if doctor_id is not None else None,
+        "doctor_ids": [str(d) for d in doctor_ids] if doctor_ids else None,
+        "data": {
             "patient": {
                 "full_name": patient_full_name,
                 "disease_type": disease_type,

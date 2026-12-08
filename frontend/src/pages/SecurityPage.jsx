@@ -144,7 +144,7 @@ export default function SecurityPage() {
         </div>
 
         {/* Informations de Sécurité */}
-        <div className="space-y-4">
+        {/* <div className="space-y-4">
           <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
             <h4 className="flex items-center gap-2 text-sm font-semibold text-slate-800">
               <ShieldCheck className="h-4 w-4 text-emerald-600" />
@@ -190,7 +190,7 @@ export default function SecurityPage() {
               </div>
             </div>
           </div>
-        </div>
+        </div> */}
       </div>
     </div>
   );

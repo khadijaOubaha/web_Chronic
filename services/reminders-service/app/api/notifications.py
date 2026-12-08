@@ -2,20 +2,22 @@
 from uuid import UUID
 
 from app.models.event import EventReceived
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import CurrentUser, get_current_user
+from app.core.security import CurrentUser, get_current_user, require_admin
 from app.models.notification import Notification
 from app.models.notification_recipient import NotificationRecipient
 from app.repositories import notification_repository
 from app.schemas.notification import (
+    MarkAllReadResponse,
     NotificationCreate,
-    NotificationRead,
-    NotificationList,
     NotificationDetail,
+    NotificationList,
+    NotificationRead,
+    UnreadCountResponse,
 )
 from app.services.patient_client import get_authorized_patient
 
@@ -36,6 +38,7 @@ def _get_recipient(
             NotificationRecipient.notification_id == notification_id,
             NotificationRecipient.user_id == current_user.id,
             NotificationRecipient.role == current_user.role,
+            NotificationRecipient.is_deleted.is_(False),
         )
     )
 
@@ -43,15 +46,18 @@ def _get_recipient(
 def _notification_response(
     notification: Notification,
     recipient: NotificationRecipient,
+    patient_recipient: NotificationRecipient | None = None,
 ) -> NotificationRead:
     response = NotificationRead.model_validate(notification)
+    updates = {
+        "is_read": recipient.is_read,
+        "read_at": recipient.read_at,
+    }
+    if patient_recipient is not None:
+        updates["patient_is_read"] = patient_recipient.is_read
+        updates["patient_read_at"] = patient_recipient.read_at
 
-    return response.model_copy(
-        update={
-            "is_read": recipient.is_read,
-            "read_at": recipient.read_at,
-        }
-    )
+    return response.model_copy(update=updates)
 
 
 @router.get("", response_model=NotificationList)
@@ -90,13 +96,16 @@ def list_notifications(
             patient_id,
         )
 
-        if patient_id is not None:
-            items = [item for item in items if item.patient_id == patient_id]
-            # Le filtrage patient_id devra être déplacé dans
-            # la requête SQL pour une pagination exacte.
-
     else:
         raise HTTPException(status_code=403, detail="Accès interdit")
+
+    patient_recipients = (
+        notification_repository.get_patient_recipients_map(
+            db, [n.id for n in items]
+        )
+        if current_user.role == "ADMIN"
+        else {}
+    )
 
     result = []
 
@@ -104,7 +113,13 @@ def list_notifications(
         recipient = _get_recipient(db, notification.id, current_user)
 
         if recipient is not None:
-            result.append(_notification_response(notification, recipient))
+            result.append(
+                _notification_response(
+                    notification,
+                    recipient,
+                    patient_recipients.get(notification.id),
+                )
+            )
 
     return NotificationList(
         items=result,
@@ -112,6 +127,78 @@ def list_notifications(
         limit=limit,
         offset=offset,
     )
+
+
+@router.post("", response_model=NotificationRead, status_code=status.HTTP_201_CREATED)
+def create_manual_notification(
+    payload: NotificationCreate,
+    db: Session = Depends(get_db),
+    current_user: CurrentUser = Depends(require_admin),
+):
+    """Permet au médecin d'envoyer un rappel ou une notification manuelle à un patient."""
+    identity = get_authorized_patient(current_user, payload.patient_id)
+
+    data = payload.model_copy(update={"doctor_id": current_user.id})
+    notification = notification_repository.create(
+        db=db,
+        data=data,
+        patient_user_id=identity.user_id,
+        source_event_id=None,
+    )
+    db.commit()
+    db.refresh(notification)
+
+    recipient = _get_recipient(db, notification.id, current_user)
+    if recipient is not None:
+        return _notification_response(notification, recipient)
+    return NotificationRead.model_validate(notification)
+
+
+@router.get("/unread-count", response_model=UnreadCountResponse)
+def get_unread_count(
+    patient_id: UUID | None = None,
+    db: Session = Depends(get_db),
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    """Retourne le nombre de notifications non lues pour l'utilisateur connecté."""
+    if current_user.role == "PATIENT":
+        identity = get_authorized_patient(current_user)
+        if patient_id is not None and patient_id != identity.patient_id:
+            raise HTTPException(status_code=403, detail="Accès interdit à ce patient")
+        count = notification_repository.count_unread(db, current_user.id, "PATIENT")
+    elif current_user.role == "ADMIN":
+        count = notification_repository.count_unread(
+            db, current_user.id, "ADMIN", patient_id
+        )
+    else:
+        raise HTTPException(status_code=403, detail="Accès interdit")
+
+    return UnreadCountResponse(unread_count=count)
+
+
+@router.patch("/read-all", response_model=MarkAllReadResponse)
+def mark_all_notifications_as_read(
+    patient_id: UUID | None = None,
+    db: Session = Depends(get_db),
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    """Marque toutes les notifications non lues comme lues pour l'utilisateur connecté."""
+    if current_user.role == "PATIENT":
+        identity = get_authorized_patient(current_user)
+        if patient_id is not None and patient_id != identity.patient_id:
+            raise HTTPException(status_code=403, detail="Accès interdit à ce patient")
+        updated = notification_repository.mark_all_as_read(
+            db, current_user.id, "PATIENT"
+        )
+    elif current_user.role == "ADMIN":
+        updated = notification_repository.mark_all_as_read(
+            db, current_user.id, "ADMIN", patient_id
+        )
+    else:
+        raise HTTPException(status_code=403, detail="Accès interdit")
+
+    db.commit()
+    return MarkAllReadResponse(updated_count=updated)
 
 
 @router.get("/{notification_id}", response_model=NotificationDetail)
@@ -149,7 +236,14 @@ def get_notification(
                 "received_at": event.received_at,
             }
 
-    response = _notification_response(notification, recipient)
+    patient_recipient = (
+        notification_repository.get_patient_recipients_map(db, [notification.id]).get(
+            notification.id
+        )
+        if current_user.role == "ADMIN"
+        else None
+    )
+    response = _notification_response(notification, recipient, patient_recipient)
 
     return NotificationDetail(
         **response.model_dump(),
@@ -187,3 +281,33 @@ def mark_notification_as_read(
     db.refresh(recipient)
 
     return _notification_response(notification, recipient)
+
+
+@router.delete("/{notification_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_notification(
+    notification_id: UUID,
+    db: Session = Depends(get_db),
+    current_user: CurrentUser = Depends(get_current_user),
+):
+    """Supprime la notification pour l'utilisateur connecté."""
+    notification = notification_repository.get(db, notification_id)
+    if notification is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Notification introuvable",
+        )
+
+    deleted = notification_repository.delete_for_recipient(
+        db,
+        notification_id,
+        current_user.id,
+        current_user.role,
+    )
+    if not deleted:
+        raise HTTPException(
+            status_code=403,
+            detail="Accès interdit à cette notification",
+        )
+
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

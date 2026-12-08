@@ -9,6 +9,7 @@ import {
   Calendar,
   RefreshCw,
   Eye,
+  Trash2,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
@@ -51,6 +52,7 @@ export default function NotificationsPage() {
   const [error, setError] = useState("");
   const [actionError, setActionError] = useState("");
   const [updatingId, setUpdatingId] = useState(null);
+  const [deletingId, setDeletingId] = useState(null);
   const [selectedNotification, setSelectedNotification] = useState(null);
   const [detailsLoading, setDetailsLoading] = useState(false);
   const [detailsError, setDetailsError] = useState("");
@@ -157,6 +159,48 @@ export default function NotificationsPage() {
       setUpdatingId(null);
     }
   };
+
+  const markAllAsRead = async () => {
+    setActionError("");
+    try {
+      await remindersApi.markAllAsRead(isDoctor ? patientId : undefined);
+      if (filter === "unread") {
+        setNotifications([]);
+      } else {
+        setNotifications((current) =>
+          current.map((item) => ({ ...item, is_read: true }))
+        );
+      }
+    } catch (err) {
+      setActionError(
+        err.response?.data?.detail ||
+          "Impossible de marquer toutes les notifications comme lues."
+      );
+    }
+  };
+
+  const deleteNotification = async (notificationId) => {
+    setDeletingId(notificationId);
+    setActionError("");
+
+    try {
+      await remindersApi.remove(notificationId);
+      setNotifications((current) =>
+        current.filter((item) => item.id !== notificationId)
+      );
+      if (selectedNotification?.id === notificationId) {
+        setSelectedNotification(null);
+      }
+    } catch (err) {
+      setActionError(
+        err.response?.data?.detail ||
+          "Impossible de supprimer cette notification."
+      );
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
   const openDetails = async (notificationId) => {
     setDetailsLoading(true);
     setDetailsError("");
@@ -269,10 +313,18 @@ export default function NotificationsPage() {
           </button>
         </div>
 
-        <Button variant="secondary" onClick={loadNotifications}>
-          <RefreshCw className="h-4 w-4" />
-          Actualiser
-        </Button>
+        <div className="flex gap-2">
+          {unreadCount > 0 && (
+            <Button variant="secondary" onClick={markAllAsRead}>
+              <CheckCheck className="h-4 w-4" />
+              Tout marquer comme lu
+            </Button>
+          )}
+          <Button variant="secondary" onClick={loadNotifications}>
+            <RefreshCw className="h-4 w-4" />
+            Actualiser
+          </Button>
+        </div>
       </div>
 
       {actionError && (
@@ -330,6 +382,18 @@ export default function NotificationsPage() {
                           Non lue
                         </span>
                       )}
+
+                      {isDoctor && notification.patient_is_read === true && (
+                        <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-semibold text-emerald-700">
+                          Lue par le patient
+                        </span>
+                      )}
+
+                      {isDoctor && notification.patient_is_read === false && (
+                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-700">
+                          Non lue par le patient
+                        </span>
+                      )}
                     </div>
 
                     <p className="mt-1 text-sm leading-6 text-slate-600">
@@ -350,26 +414,43 @@ export default function NotificationsPage() {
                     </button>
                   </div>
 
-                  {!notification.is_read && (
+                  <div className="flex shrink-0 items-center gap-2">
+                    {!notification.is_read && (
+                      <button
+                        type="button"
+                        disabled={updatingId === notification.id}
+                        onClick={() => markAsRead(notification.id)}
+                        title="Marquer comme lue"
+                        aria-label="Marquer comme lue"
+                        className="rounded-lg border border-slate-200 p-2 text-slate-500 transition hover:bg-emerald-50 hover:text-emerald-600 disabled:opacity-50"
+                      >
+                        {updatingId === notification.id ? (
+                          <RefreshCw className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Check className="h-4 w-4" />
+                        )}
+                      </button>
+                    )}
+
+                    {notification.is_read && (
+                      <CheckCheck className="h-5 w-5 text-emerald-500" />
+                    )}
+
                     <button
                       type="button"
-                      disabled={updatingId === notification.id}
-                      onClick={() => markAsRead(notification.id)}
-                      title="Marquer comme lue"
-                      aria-label="Marquer comme lue"
-                      className="shrink-0 rounded-lg border border-slate-200 p-2 text-slate-500 transition hover:bg-emerald-50 hover:text-emerald-600 disabled:opacity-50"
+                      disabled={deletingId === notification.id}
+                      onClick={() => deleteNotification(notification.id)}
+                      title="Supprimer"
+                      aria-label="Supprimer"
+                      className="rounded-lg border border-slate-200 p-2 text-slate-500 transition hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
                     >
-                      {updatingId === notification.id ? (
+                      {deletingId === notification.id ? (
                         <RefreshCw className="h-4 w-4 animate-spin" />
                       ) : (
-                        <Check className="h-4 w-4" />
+                        <Trash2 className="h-4 w-4" />
                       )}
                     </button>
-                  )}
-
-                  {notification.is_read && (
-                    <CheckCheck className="h-5 w-5 shrink-0 text-emerald-500" />
-                  )}
+                  </div>
                 </div>
               </article>
             );

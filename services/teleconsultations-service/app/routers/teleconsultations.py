@@ -48,8 +48,9 @@ def emit_teleconsultation_event(
     patient_id: UUID,
     doctor_id: UUID,
     teleconsultation_id: UUID,
-    scheduled_at: datetime,
+    scheduled_at: datetime | None,
     token: str | None = None,
+    action: str = "scheduled",
 ) -> None:
     """
     Envoie un événement de téléconsultation au service Reminders.
@@ -57,7 +58,7 @@ def emit_teleconsultation_event(
 
     if not token:
         logger.warning(
-            "Événement non envoyé : JWT du médecin manquant."
+            "Événement non envoyé : JWT manquant."
         )
         return
 
@@ -67,7 +68,8 @@ def emit_teleconsultation_event(
         "doctor_id": str(doctor_id),
         "data": {
             "teleconsultation_id": str(teleconsultation_id),
-            "scheduled_at": scheduled_at.isoformat(),
+            "scheduled_at": scheduled_at.isoformat() if scheduled_at else None,
+            "action": action,
         },
     }
 
@@ -407,6 +409,7 @@ def create_teleconsultation(
 )
 def request_teleconsultation(
     payload: TeleconsultationRequestCreate,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     user: CurrentUser = Depends(require_patient),
 ):
@@ -435,6 +438,17 @@ def request_teleconsultation(
     db.add(item)
     db.commit()
     db.refresh(item)
+
+    background_tasks.add_task(
+        emit_teleconsultation_event,
+        patient_id=item.patient_id,
+        doctor_id=item.doctor_id,
+        teleconsultation_id=item.id,
+        scheduled_at=item.scheduled_at,
+        token=user.access_token,
+        action="requested",
+    )
+
     return item
 
 

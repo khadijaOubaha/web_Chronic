@@ -31,6 +31,25 @@ export const remindersApi = {
       .patch(`${BASE}/${notificationId}/read`)
       .then((response) => response.data),
 
+  markAllAsRead: (patientId) =>
+    http
+      .patch(`${BASE}/read-all`, null, {
+        params: patientId ? { patient_id: patientId } : undefined,
+      })
+      .then((response) => response.data),
+
+  unreadCount: (patientId) =>
+    http
+      .get(`${BASE}/unread-count`, {
+        params: patientId ? { patient_id: patientId } : undefined,
+      })
+      .then((response) => response.data),
+
+  create: (payload) =>
+    http.post(BASE, payload).then((response) => response.data),
+
+  remove: (notificationId) => http.delete(`${BASE}/${notificationId}`),
+
   get: (notificationId) =>
     http
       .get(`${BASE}/${notificationId}`)

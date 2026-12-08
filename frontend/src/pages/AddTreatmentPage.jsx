@@ -1,12 +1,13 @@
-import { Activity, ArrowLeft, Calendar, FileText, Pill, Save } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Activity, ArrowLeft, Calendar, Pill, Save } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import Alert from "../components/ui/Alert";
 import Button from "../components/ui/Button";
 import PageHeader from "../components/ui/PageHeader";
+import SearchableSelect from "../components/ui/SearchableSelect";
 import SelectField from "../components/ui/SelectField";
-import TextField from "../components/ui/TextField";
 import TextAreaField from "../components/ui/TextAreaField";
+import TextField from "../components/ui/TextField";
 import { patientsApi } from "../api/patientsApi";
 import { treatmentsApi } from "../api/treatmentsApi";
 import { fullName } from "../features/patients/patientUtils";
@@ -23,7 +24,10 @@ export default function AddTreatmentPage() {
   const preselectedPatientId = searchParams.get("patient") || "";
 
   const [patients, setPatients] = useState([]);
+  const [selectedPatient, setSelectedPatient] = useState(null);
   const [loadingPatients, setLoadingPatients] = useState(true);
+  const [searchQuery, setSearchQuery] = useState("");
+  const today = new Date().toISOString().split("T")[0];
 
   const [formData, setFormData] = useState({
     patient_id: preselectedPatientId,
@@ -31,7 +35,7 @@ export default function AddTreatmentPage() {
     medication_name: "",
     dosage: "",
     frequency: "",
-    start_date: new Date().toISOString().split("T")[0],
+    start_date: today,
     end_date: "",
     instructions: "",
   });
@@ -40,33 +44,90 @@ export default function AddTreatmentPage() {
   const [serverError, setServerError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
+  // Précharger le patient indiqué dans ?patient=ID même s'il n'est pas dans les 50 premiers
   useEffect(() => {
+    if (!preselectedPatientId) return;
+    let mounted = true;
     patientsApi
-      .list({ limit: 100 })
-      .then((res) => {
-        const list = res.items || (Array.isArray(res) ? res : []);
-        setPatients(list);
-        if (preselectedPatientId) {
-          const match = list.find((p) => p.id === preselectedPatientId);
-          if (match && match.disease) {
-            setFormData((prev) => ({ ...prev, disease: match.disease }));
-          }
+      .get(preselectedPatientId)
+      .then((p) => {
+        if (!mounted || !p) return;
+        setSelectedPatient(p);
+        if (p.disease) {
+          setFormData((prev) => ({ ...prev, disease: p.disease }));
         }
       })
-      .catch(() => {})
-      .finally(() => setLoadingPatients(false));
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
   }, [preselectedPatientId]);
 
-  const handleChange = (field, value) => {
-    setFormData((prev) => ({ ...prev, [field]: value }));
-    setErrors((prev) => ({ ...prev, [field]: "" }));
+  // Recherche serveur avec debounce de 300 ms
+  useEffect(() => {
+    let mounted = true;
+    const timer = setTimeout(() => {
+      patientsApi
+        .list({ limit: 50, search: searchQuery.trim() || undefined })
+        .then((res) => {
+          if (!mounted) return;
+          const list = res.items || (Array.isArray(res) ? res : []);
+          setPatients(list);
+          if (preselectedPatientId) {
+            const match = list.find((p) => p.id === preselectedPatientId);
+            if (match) {
+              setSelectedPatient((prev) => prev || match);
+            }
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (mounted) setLoadingPatients(false);
+        });
+    }, 300);
 
-    if (field === "patient_id") {
-      const match = patients.find((p) => p.id === value);
-      if (match && match.disease) {
-        setFormData((prev) => ({ ...prev, disease: match.disease }));
+    return () => {
+      mounted = false;
+      clearTimeout(timer);
+    };
+  }, [searchQuery, preselectedPatientId]);
+
+  const handleSearchChange = useCallback((q) => {
+    setSearchQuery(q);
+  }, []);
+
+  const handleChange = (field, value) => {
+    setFormData((prev) => {
+      const next = { ...prev, [field]: value };
+      if (field === "start_date" && prev.end_date && value > prev.end_date) {
+        next.end_date = "";
       }
+      return next;
+    });
+    setErrors((prev) => ({ ...prev, [field]: "" }));
+  };
+
+  const handlePatientSelect = (patientId) => {
+    if (!patientId) {
+      setSelectedPatient(null);
+      handleChange("patient_id", "");
+      return;
     }
+
+    const match =
+      patients.find((p) => p.id === patientId) ||
+      (selectedPatient?.id === patientId ? selectedPatient : null);
+
+    if (match) {
+      setSelectedPatient(match);
+    }
+
+    setFormData((prev) => ({
+      ...prev,
+      patient_id: patientId,
+      disease: match?.disease || prev.disease,
+    }));
+    setErrors((prev) => ({ ...prev, patient_id: "" }));
   };
 
   const handleSubmit = async (e) => {
@@ -109,13 +170,17 @@ export default function AddTreatmentPage() {
     }
   };
 
-  const patientOptions = [
-    { value: "", label: "Sélectionnez un patient..." },
-    ...patients.map((p) => ({
+  const patientOptions = useMemo(() => {
+    const merged = [...patients];
+    if (selectedPatient && !merged.some((p) => p.id === selectedPatient.id)) {
+      merged.unshift(selectedPatient);
+    }
+    return merged.map((p) => ({
       value: p.id,
-      label: `${fullName(p)} (${p.email})`,
-    })),
-  ];
+      label: fullName(p),
+      hint: p.email || "",
+    }));
+  }, [patients, selectedPatient]);
 
   return (
     <div className="space-y-6">
@@ -142,11 +207,15 @@ export default function AddTreatmentPage() {
               Bénéficiaire & Pathologie
             </h3>
             <div className="mt-4 grid gap-4 sm:grid-cols-2">
-              <SelectField
+              <SearchableSelect
                 label="Patient"
-                value={formData.patient_id}
-                onChange={(e) => handleChange("patient_id", e.target.value)}
                 options={patientOptions}
+                value={formData.patient_id}
+                onChange={handlePatientSelect}
+                placeholder="Sélectionnez un patient..."
+                searchPlaceholder="Rechercher par nom, prénom ou e-mail..."
+                emptyMessage="Aucun patient trouvé"
+                onSearchChange={handleSearchChange}
                 error={errors.patient_id}
                 disabled={loadingPatients}
                 required
@@ -208,6 +277,7 @@ export default function AddTreatmentPage() {
                 label="Date de début"
                 icon={Calendar}
                 type="date"
+                min={today}
                 value={formData.start_date}
                 onChange={(e) => handleChange("start_date", e.target.value)}
                 error={errors.start_date}
@@ -218,6 +288,7 @@ export default function AddTreatmentPage() {
                 label="Date de fin (laisser vide si traitement continu)"
                 icon={Calendar}
                 type="date"
+                min={formData.start_date || today}
                 value={formData.end_date}
                 onChange={(e) => handleChange("end_date", e.target.value)}
                 error={errors.end_date}
